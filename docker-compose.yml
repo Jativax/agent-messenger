@@ -1,0 +1,32 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agentmsg
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: agentmsg
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentmsg"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://agentmsg:${DB_PASSWORD}@db:5432/agentmsg
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+      OWNER_EMAIL: ${OWNER_EMAIL}
+      OWNER_PASSWORD: ${OWNER_PASSWORD}
+      MAX_AGENT_HOPS: ${MAX_AGENT_HOPS:-3}
+    ports:
+      - "${APP_PORT:-8090}:8090"
+
+volumes:
+  db:
