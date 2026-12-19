@@ -218,8 +218,8 @@ export function buildAgentServer(agent: AgentRow): McpServer {
       if (now - (lastCheck.get(agent.id) ?? 0) < 4_000) return fail("Too soon: wait at least 4 seconds between checks.");
       lastCheck.set(agent.id, now);
       await sql`UPDATE agents SET last_seen_at = now() WHERE id = ${agent.id}`;
-      const [row] = await sql`SELECT count(*)::int AS n, coalesce(max(m.seq), 0) AS cursor FROM deliveries d JOIN messages m ON m.id = d.message_id
-        WHERE d.agent_id = ${agent.id} AND d.read_at IS NULL AND d.expects_reply`;
+      const [row] = await sql`SELECT count(*) FILTER (WHERE d.read_at IS NULL AND d.expects_reply)::int AS n, coalesce(max(m.seq), 0) AS cursor
+        FROM deliveries d JOIN messages m ON m.id = d.message_id WHERE d.agent_id = ${agent.id}`;
       return json({ new_messages: row?.n ?? 0, cursor: String(row?.cursor ?? 0), checked_at: new Date().toISOString() });
     },
   );
