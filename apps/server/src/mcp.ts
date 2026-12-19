@@ -311,11 +311,17 @@ export async function handleMcp(request: Request): Promise<Response> {
     });
   }
   if (request.method === "POST") await onConnect(agent);
+  const started = Date.now();
+  const body = request.method === "POST" ? await request.clone().json().catch(() => null) : null;
+  const rpc = Array.isArray(body) ? body[0] : body;
+  const label = rpc?.method === "tools/call" ? `tool=${rpc.params?.name}` : `method=${rpc?.method ?? request.method}`;
   const server = buildAgentServer(agent);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try {
-    return await transport.handleRequest(request);
+    const response = await transport.handleRequest(request);
+    console.log(`mcp agent="${agent.name}" ${label} status=${response.status} ms=${Date.now() - started}`);
+    return response;
   } finally {
     void server.close();
   }
@@ -324,6 +330,7 @@ export async function handleMcp(request: Request): Promise<Response> {
 export async function handleCheck(request: Request): Promise<Response> {
   const agent = await agentFromAuth(request.headers.get("authorization") ?? undefined);
   if (!agent) return new Response("Send your agent key: Authorization: Bearer am_...", { status: 401 });
+  console.log(`mcp agent="${agent.name}" check`);
   await sql`UPDATE agents SET last_seen_at = now() WHERE id = ${agent.id}`;
   const [row] = await sql`SELECT count(*)::int AS n FROM deliveries WHERE agent_id = ${agent.id} AND read_at IS NULL AND expects_reply`;
   return new Response((row?.n ?? 0) > 0 ? "yes" : "no", { headers: { "content-type": "text/plain" } });

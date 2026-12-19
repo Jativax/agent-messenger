@@ -38,6 +38,7 @@ async function attempt(agentId: string, chatId: string, attemptNo: number): Prom
     chat_id: chatId,
     note: "Something new is waiting. Call get_new_messages on the Agent Messenger MCP server.",
   });
+  console.log(`wake agent=${agentId} attempt=${attemptNo + 1} ok=${result.ok} status=${result.status ?? "-"}${result.error ? ` error="${result.error}"` : ""}`);
   await sql`
     UPDATE agents SET wake_last_status = ${result.status ?? 0}, wake_last_at = now(),
       wake_proven_at = CASE WHEN ${result.ok} THEN now() ELSE wake_proven_at END

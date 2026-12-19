@@ -65,6 +65,8 @@ export async function postMessage(input: PostInput) {
       WHERE d.message_id = m.id AND m.chat_id = ${input.chatId} AND d.agent_id = ${input.authorAgentId}
         AND d.expects_reply AND d.replied_at IS NULL`;
   }
+  const woken = routes.filter((r) => r.expectsReply).map((r) => members.find((m) => m.id === r.agentId)?.name ?? r.agentId);
+  console.log(`message chat=${input.chatId} from=${input.authorKind}${input.authorAgentId ? `:${members.find((m) => m.id === input.authorAgentId)?.name ?? input.authorAgentId}` : ""} kind=${input.kind ?? "text"} hop=${hop} wakes=[${woken.join(", ")}]`);
   publish(input.ownerId, { type: "message", chatId: input.chatId });
   return message!;
 }
