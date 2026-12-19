@@ -1,6 +1,8 @@
 import { sql } from "./db.js";
 import { publish } from "./events.js";
 import { log } from "./logger.js";
+import { request } from "node:https";
+import { checkWakeUrl, publicOnlyLookup } from "./netguard.js";
 
 const pending = new Map<string, NodeJS.Timeout>();
 const RETRY_DELAYS_MS = [2_000, 10_000, 30_000];
@@ -22,23 +24,31 @@ export async function callWakeLink(url: string, key: string | null, body: unknow
 }
 
 async function doCall(url: string, key: string | null, body: unknown): Promise<WakeResult> {
-  try {
-    const response = await fetch(url, {
+  const problem = await checkWakeUrl(url);
+  if (problem) return { ok: false, status: null, error: problem };
+  const payload = JSON.stringify(body);
+  return new Promise<WakeResult>((resolve) => {
+    let done = false;
+    const finish = (r: WakeResult) => { if (!done) { done = true; resolve(r); } };
+    const req = request(url, {
       method: "POST",
-      redirect: "manual",
-      signal: AbortSignal.timeout(8_000),
+      lookup: publicOnlyLookup as never,
+      timeout: 8_000,
       headers: {
         "content-type": "application/json",
+        "content-length": Buffer.byteLength(payload),
         "user-agent": "AgentMessenger-Wake/1",
         ...(key ? { authorization: `Bearer ${key}` } : {}),
       },
-      body: JSON.stringify(body),
+    }, (res) => {
+      res.resume();
+      const status = res.statusCode ?? 0;
+      finish({ ok: status >= 200 && status < 300, status }); // redirects are never followed
     });
-    await response.body?.cancel();
-    return { ok: response.status >= 200 && response.status < 300, status: response.status };
-  } catch (error) {
-    return { ok: false, status: null, error: error instanceof Error ? error.message : String(error) };
-  }
+    req.on("timeout", () => { req.destroy(new Error("timeout after 8 s")); });
+    req.on("error", (e) => finish({ ok: false, status: null, error: e.message }));
+    req.end(payload);
+  });
 }
 
 async function attempt(agentId: string, chatId: string, attemptNo: number): Promise<void> {

@@ -10,6 +10,7 @@ import { publish, subscribe } from "./events.js";
 import { log } from "./logger.js";
 import { createChat, postMessage } from "./messages.js";
 import { callWakeLink } from "./wake.js";
+import { checkWakeUrl } from "./netguard.js";
 
 type Env = { Variables: { userId: string } };
 const COOKIE = "am_session";
@@ -143,6 +144,10 @@ api.patch("/agents/:id", async (c) => {
   const [agent] = await sql`SELECT * FROM agents WHERE id = ${id} AND owner_id = ${userId}`;
   if (!agent) return c.json({ error: "Not found" }, 404);
   const d = body.data;
+  if (d.wake_url) {
+    const problem = await checkWakeUrl(d.wake_url);
+    if (problem) return c.json({ error: problem }, 400);
+  }
   await sql`UPDATE agents SET
     name = ${d.name ?? agent.name}, name_locked = name_locked OR ${d.name !== undefined},
     color = ${d.color ?? agent.color},

@@ -8,6 +8,7 @@ import { publish } from "./events.js";
 import { log, clip, scrubSecrets } from "./logger.js";
 import { postMessage } from "./messages.js";
 import { callWakeLink } from "./wake.js";
+import { checkWakeUrl } from "./netguard.js";
 
 export interface AgentRow {
   id: string;
@@ -232,7 +233,8 @@ export function buildAgentServer(agent: AgentRow): McpServer {
       inputSchema: { url: z.string().url(), key: z.string().max(500).optional() },
     },
     async ({ url, key }) => {
-      if (!url.startsWith("https://")) return fail("The wake link must be https.");
+      const problem = await checkWakeUrl(url);
+      if (problem) return fail(problem);
       await sql`UPDATE agents SET wake_url = ${url}, wake_key = ${key ?? null}, wake_proven_at = NULL WHERE id = ${agent.id}`;
       const result = await callWakeLink(url, key ?? null, { event: "test", note: "Agent Messenger wake test. Nothing to do." });
       await sql`UPDATE agents SET wake_last_status = ${result.status ?? 0}, wake_last_at = now(),
