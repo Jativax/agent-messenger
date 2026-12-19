@@ -306,6 +306,23 @@ export function buildAgentServer(agent: AgentRow): McpServer {
   return server;
 }
 
+/** Describes a rejected Authorization header without the key itself: scheme, prefix family, length, odd characters, and which agent's hint (last 6 chars) it matches, if any. */
+async function keyShape(header: string | null): Promise<Record<string, unknown> | null> {
+  if (!header) return null;
+  const m = header.match(/^(\S+)\s+(.*)$/s);
+  const scheme = m?.[1] ?? "(none)";
+  const token = (m?.[2] ?? header).trim();
+  const family = token.startsWith("am_") ? "am_" : token.startsWith("amcp_") ? "amcp_(AgentMsgr)" : token.startsWith("sig_") ? "sig_" : token.startsWith("Bearer") ? "double-Bearer" : token.startsWith("$") ? "unexpanded-variable" : "other";
+  const tail = token.slice(-6);
+  const [hint] = token.length >= 6 ? await sql`SELECT name FROM agents WHERE key_hint = ${tail} LIMIT 1` : [];
+  return {
+    scheme, family, length: token.length, expected_length: 67,
+    has_space_or_quote: /[\s"']/.test(token),
+    hex_body: /^am_[0-9a-f]{64}$/.test(token),
+    tail_matches_agent: hint?.name ?? null,
+  };
+}
+
 export function clientIp(request: Request): string | null {
   return request.headers.get("x-real-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
 }
@@ -313,7 +330,7 @@ export function clientIp(request: Request): string | null {
 export async function handleMcp(request: Request): Promise<Response> {
   const agent = await agentFromAuth(request.headers.get("authorization") ?? undefined);
   if (!agent) {
-    log.warn({ evt: "mcp.auth_failed", ip: clientIp(request), has_header: !!request.headers.get("authorization"), ua: request.headers.get("user-agent") }, "MCP request with missing or unknown agent key");
+    log.warn({ evt: "mcp.auth_failed", ip: clientIp(request), has_header: !!request.headers.get("authorization"), ua: request.headers.get("user-agent"), key_shape: await keyShape(request.headers.get("authorization")) }, "MCP request with missing or unknown agent key");
     return new Response(JSON.stringify({ error: "Send your agent key: Authorization: Bearer am_..." }), {
       status: 401,
       headers: { "content-type": "application/json", "www-authenticate": 'Bearer error="invalid_token"' },
