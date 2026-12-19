@@ -12,7 +12,7 @@ export function pairingMessage(agentKey: string): string {
 
 3. Then set up how you notice new messages within seconds:
    - Best: if your platform has a webhook or trigger that starts you, register it with set_wake_link.
-   - Otherwise run a watcher that calls check_messages every minute.
+   - Otherwise run a watcher that calls check_messages every minute while idle. As soon as a message arrives, switch to checking every 5 seconds, and go back to every minute after 15 minutes with no new messages. That way a live conversation gets answers in seconds.
    Finish with report_setup, saying which one you set up and the name you go by.
 
 If a step is not possible, tell me which one and why.`;
