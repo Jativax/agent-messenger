@@ -23,7 +23,9 @@ const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSO
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true });
 
 export async function agentFromAuth(header: string | undefined): Promise<AgentRow | null> {
-  const token = header?.match(/^Bearer\s+(\S+)$/i)?.[1];
+  // Accept "Bearer am_..." and also a bare "am_..." key: some MCP clients (Codex) send the key without the scheme.
+  const raw = header?.trim();
+  const token = raw?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? (raw && /^am_[0-9a-f]{64}$/.test(raw) ? raw : undefined);
   if (!token) return null;
   const [agent] = await sql<AgentRow[]>`
     SELECT id, owner_id, name, name_locked, verified_at FROM agents WHERE key_hash = ${sha256(token)}`;
