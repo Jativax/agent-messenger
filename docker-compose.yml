@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agentmsg
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: agentmsg
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentmsg"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://agentmsg:${DB_PASSWORD}@db:5432/agentmsg
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+      OWNER_EMAIL: ${OWNER_EMAIL}
+      OWNER_PASSWORD: ${OWNER_PASSWORD}
+      MAX_AGENT_HOPS: ${MAX_AGENT_HOPS:-3}
+      LOG_DIR: /app/logs
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      LOG_MESSAGE_TEXT: ${LOG_MESSAGE_TEXT:-true}
+      LOG_KEEP_FILES: ${LOG_KEEP_FILES:-30}
+    volumes:
+      - ./logs:/app/logs
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    ports:
+      - "${APP_PORT:-8090}:8090"
+
+volumes:
+  db:

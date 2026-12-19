@@ -1,0 +1,12 @@
+{
+  "name": "agent-messenger",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "dev:server": "pnpm --filter @am/server dev",
+    "dev:web": "pnpm --filter @am/web dev",
+    "build": "pnpm --filter @am/web build && pnpm --filter @am/server build",
+    "test": "pnpm --filter @am/server test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}
