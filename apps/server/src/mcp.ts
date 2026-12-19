@@ -5,6 +5,7 @@ import { BRIEFING_RULES, instructionsFor } from "./briefing.js";
 import { sha256 } from "./crypto.js";
 import { sql } from "./db.js";
 import { publish } from "./events.js";
+import { log, clip, scrubSecrets } from "./logger.js";
 import { postMessage } from "./messages.js";
 import { callWakeLink } from "./wake.js";
 
@@ -33,6 +34,7 @@ async function onConnect(agent: AgentRow): Promise<void> {
   if (agent.verified_at) return;
   const [updated] = await sql`UPDATE agents SET verified_at = now() WHERE id = ${agent.id} AND verified_at IS NULL RETURNING id`;
   if (!updated) return;
+  log.info({ evt: "agent.connected", agent_id: agent.id, agent: agent.name }, "agent connected for the first time");
   const [chat] = await sql`
     SELECT c.id FROM chats c JOIN chat_members m ON m.chat_id = c.id
     WHERE c.kind = 'direct' AND m.agent_id = ${agent.id}`;
@@ -302,9 +304,14 @@ export function buildAgentServer(agent: AgentRow): McpServer {
   return server;
 }
 
+export function clientIp(request: Request): string | null {
+  return request.headers.get("x-real-ip") ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null;
+}
+
 export async function handleMcp(request: Request): Promise<Response> {
   const agent = await agentFromAuth(request.headers.get("authorization") ?? undefined);
   if (!agent) {
+    log.warn({ evt: "mcp.auth_failed", ip: clientIp(request), has_header: !!request.headers.get("authorization"), ua: request.headers.get("user-agent") }, "MCP request with missing or unknown agent key");
     return new Response(JSON.stringify({ error: "Send your agent key: Authorization: Bearer am_..." }), {
       status: 401,
       headers: { "content-type": "application/json", "www-authenticate": 'Bearer error="invalid_token"' },
@@ -314,14 +321,46 @@ export async function handleMcp(request: Request): Promise<Response> {
   const started = Date.now();
   const body = request.method === "POST" ? await request.clone().json().catch(() => null) : null;
   const rpc = Array.isArray(body) ? body[0] : body;
-  const label = rpc?.method === "tools/call" ? `tool=${rpc.params?.name}` : `method=${rpc?.method ?? request.method}`;
+  const isTool = rpc?.method === "tools/call";
   const server = buildAgentServer(agent);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try {
     const response = await transport.handleRequest(request);
-    console.log(`mcp agent="${agent.name}" ${label} status=${response.status} ms=${Date.now() - started}`);
+    const ms = Date.now() - started;
+    let resultText: string | undefined;
+    let isError: boolean | undefined;
+    let rpcError: unknown;
+    if (response.headers.get("content-type")?.includes("application/json")) {
+      const out = await response.clone().json().catch(() => null);
+      const first = Array.isArray(out) ? out[0] : out;
+      rpcError = first?.error;
+      isError = first?.result?.isError;
+      resultText = first?.result?.content?.[0]?.text;
+    }
+    const entry = {
+      evt: isTool ? "mcp.tool" : "mcp.rpc",
+      agent_id: agent.id,
+      agent: agent.name,
+      ip: clientIp(request),
+      ua: request.headers.get("user-agent"),
+      http_method: request.method,
+      rpc_method: rpc?.method,
+      tool: isTool ? rpc.params?.name : undefined,
+      args: isTool ? rpc.params?.arguments : undefined,
+      client: rpc?.method === "initialize" ? rpc.params?.clientInfo : undefined,
+      status: response.status,
+      ms,
+      is_error: isError,
+      rpc_error: rpcError,
+      result: isTool && resultText ? clip(scrubSecrets(resultText), 6000) : undefined,
+    };
+    if (response.status >= 400 || isError || rpcError) log.warn(entry, "MCP call failed");
+    else log.info(entry, isTool ? `tool ${rpc.params?.name}` : `rpc ${rpc?.method ?? request.method}`);
     return response;
+  } catch (error) {
+    log.error({ evt: "mcp.exception", agent_id: agent.id, agent: agent.name, tool: rpc?.params?.name, err: error }, "MCP handler threw");
+    throw error;
   } finally {
     void server.close();
   }
@@ -329,9 +368,12 @@ export async function handleMcp(request: Request): Promise<Response> {
 
 export async function handleCheck(request: Request): Promise<Response> {
   const agent = await agentFromAuth(request.headers.get("authorization") ?? undefined);
-  if (!agent) return new Response("Send your agent key: Authorization: Bearer am_...", { status: 401 });
-  console.log(`mcp agent="${agent.name}" check`);
+  if (!agent) {
+    log.warn({ evt: "mcp.check_auth_failed", ip: clientIp(request) }, "check with unknown key");
+    return new Response("Send your agent key: Authorization: Bearer am_...", { status: 401 });
+  }
   await sql`UPDATE agents SET last_seen_at = now() WHERE id = ${agent.id}`;
   const [row] = await sql`SELECT count(*)::int AS n FROM deliveries WHERE agent_id = ${agent.id} AND read_at IS NULL AND expects_reply`;
+  log.debug({ evt: "mcp.check", agent_id: agent.id, agent: agent.name, waiting: row?.n ?? 0 }, "cheap check");
   return new Response((row?.n ?? 0) > 0 ? "yes" : "no", { headers: { "content-type": "text/plain" } });
 }

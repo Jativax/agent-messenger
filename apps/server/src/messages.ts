@@ -2,6 +2,7 @@ import { config } from "./config.js";
 import { newId } from "./crypto.js";
 import { sql } from "./db.js";
 import { publish } from "./events.js";
+import { log, textField } from "./logger.js";
 import { findMentions, route } from "./mentions.js";
 import { scheduleWake } from "./wake.js";
 
@@ -66,7 +67,24 @@ export async function postMessage(input: PostInput) {
         AND d.expects_reply AND d.replied_at IS NULL`;
   }
   const woken = routes.filter((r) => r.expectsReply).map((r) => members.find((m) => m.id === r.agentId)?.name ?? r.agentId);
-  console.log(`message chat=${input.chatId} from=${input.authorKind}${input.authorAgentId ? `:${members.find((m) => m.id === input.authorAgentId)?.name ?? input.authorAgentId}` : ""} kind=${input.kind ?? "text"} hop=${hop} wakes=[${woken.join(", ")}]`);
+  log.info({
+    evt: "message.posted",
+    message_id: id,
+    chat_id: input.chatId,
+    author: input.authorKind,
+    author_agent_id: input.authorAgentId,
+    author_agent: input.authorAgentId ? members.find((m) => m.id === input.authorAgentId)?.name : undefined,
+    kind: input.kind ?? "text",
+    hop,
+    hop_cap_hit: input.authorKind === "agent" && hop > config.maxAgentHops,
+    mentions: mentions.map((m) => members.find((x) => x.id === m)?.name ?? m),
+    members: members.map((m) => m.name),
+    wakes: woken,
+    fyi: routes.filter((r) => !r.expectsReply).map((r) => members.find((m) => m.id === r.agentId)?.name ?? r.agentId),
+    reply_to: input.replyTo,
+    meta: input.meta,
+    ...textField(input.text),
+  }, "message posted");
   publish(input.ownerId, { type: "message", chatId: input.chatId });
   return message!;
 }

@@ -25,6 +25,17 @@ services:
       OWNER_EMAIL: ${OWNER_EMAIL}
       OWNER_PASSWORD: ${OWNER_PASSWORD}
       MAX_AGENT_HOPS: ${MAX_AGENT_HOPS:-3}
+      LOG_DIR: /app/logs
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      LOG_MESSAGE_TEXT: ${LOG_MESSAGE_TEXT:-true}
+      LOG_KEEP_FILES: ${LOG_KEEP_FILES:-30}
+    volumes:
+      - ./logs:/app/logs
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     ports:
       - "${APP_PORT:-8090}:8090"
 

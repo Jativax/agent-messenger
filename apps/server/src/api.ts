@@ -7,6 +7,7 @@ import { config } from "./config.js";
 import { newId, newSecret, sha256, verifyPassword } from "./crypto.js";
 import { sql } from "./db.js";
 import { publish, subscribe } from "./events.js";
+import { log } from "./logger.js";
 import { createChat, postMessage } from "./messages.js";
 import { callWakeLink } from "./wake.js";
 
@@ -20,7 +21,11 @@ api.post("/login", async (c) => {
   const body = z.object({ email: z.string().email(), password: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: "Email and password required" }, 400);
   const [user] = await sql`SELECT id, password_hash FROM users WHERE email = ${body.data.email.toLowerCase()}`;
-  if (!user || !verifyPassword(body.data.password, user.password_hash)) return c.json({ error: "Wrong email or password" }, 401);
+  if (!user || !verifyPassword(body.data.password, user.password_hash)) {
+    log.warn({ evt: "auth.login_failed", email: body.data.email, ip: c.req.header("x-real-ip") }, "login failed");
+    return c.json({ error: "Wrong email or password" }, 401);
+  }
+  log.info({ evt: "auth.login", user_id: user.id, email: body.data.email, ip: c.req.header("x-real-ip") }, "owner logged in");
   const token = newSecret("s");
   await sql`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (${sha256(token)}, ${user.id}, now() + interval '30 days')`;
   setCookie(c, COOKIE, token, { httpOnly: true, sameSite: "Lax", secure: config.secureCookies, path: "/", maxAge: 30 * 86_400 });
@@ -31,7 +36,10 @@ api.use("*", async (c, next) => {
   const token = getCookie(c, COOKIE);
   if (!token) return c.json({ error: "login" }, 401);
   const [session] = await sql`SELECT user_id FROM sessions WHERE token_hash = ${sha256(token)} AND expires_at > now()`;
-  if (!session) return c.json({ error: "login" }, 401);
+  if (!session) {
+    log.debug({ evt: "auth.session_invalid", path: c.req.path }, "expired or unknown session");
+    return c.json({ error: "login" }, 401);
+  }
   c.set("userId", session.user_id);
   await next();
 });
@@ -107,6 +115,7 @@ api.post("/agents", async (c) => {
     VALUES (${id}, ${userId}, ${body.data.name}, ${body.data.platform}, ${COLORS[(count?.n ?? 0) % COLORS.length]!}, ${sha256(key)}, ${key.slice(-6)})`;
   const chatId = await createChat(userId, [id]);
   publish(userId, { type: "agent", agentId: id });
+  log.info({ evt: "agent.created", agent_id: id, name: body.data.name, platform: body.data.platform, chat_id: chatId }, "agent created, waiting for pairing");
   return c.json({ id, chat_id: chatId, key, pairing_message: pairingMessage(key) });
 });
 
@@ -115,6 +124,7 @@ api.post("/agents/:id/rotate-key", async (c) => {
   const [row] = await sql`UPDATE agents SET key_hash = ${sha256(key)}, key_hint = ${key.slice(-6)}
     WHERE id = ${c.req.param("id")} AND owner_id = ${c.get("userId")} RETURNING id`;
   if (!row) return c.json({ error: "Not found" }, 404);
+  log.info({ evt: "agent.key_rotated", agent_id: row.id }, "agent key rotated");
   return c.json({ key, pairing_message: pairingMessage(key) });
 });
 
@@ -140,6 +150,7 @@ api.patch("/agents/:id", async (c) => {
     wake_key = ${d.wake_key === undefined ? agent.wake_key : d.wake_key},
     wake_proven_at = CASE WHEN ${d.wake_url !== undefined} THEN NULL ELSE wake_proven_at END
     WHERE id = ${id}`;
+  log.info({ evt: "agent.updated", agent_id: id, changes: { ...d, wake_key: d.wake_key === undefined ? undefined : d.wake_key ? "[set]" : null } }, "agent updated by owner");
   publish(userId, { type: "agent", agentId: id });
   return c.json({ ok: true });
 });
@@ -163,6 +174,7 @@ api.delete("/agents/:id", async (c) => {
       AND id IN (SELECT chat_id FROM chat_members WHERE agent_id = ${id})`;
     await tx`DELETE FROM agents WHERE id = ${id} AND owner_id = ${userId}`;
   });
+  log.info({ evt: "agent.deleted", agent_id: id }, "agent deleted");
   publish(userId, { type: "chats" });
   return c.json({ ok: true });
 });
@@ -240,6 +252,7 @@ api.post("/approvals/:id", async (c) => {
   if (m.meta?.status !== "pending") return c.json({ error: "Already answered" }, 409);
   await sql`UPDATE messages SET meta = meta || ${JSON.stringify({ status: body.decision, answered_at: new Date().toISOString() })}::text::jsonb WHERE id = ${m.id}`;
   const verdict = body.decision === "approved" ? "Approved" : "Declined";
+  log.info({ evt: "approval.answered", approval_id: m.id, chat_id: m.chat_id, agent_id: m.author_agent_id, decision: body.decision }, "approval answered");
   await postMessage({
     chatId: m.chat_id,
     ownerId: userId,
@@ -255,7 +268,12 @@ api.get("/events", (c) => {
   const userId = c.get("userId");
   return streamSSE(c, async (stream) => {
     const unsubscribe = subscribe(userId, (event) => void stream.writeSSE({ event: event.type, data: JSON.stringify(event) }));
-    stream.onAbort(unsubscribe);
+    const opened = Date.now();
+    log.debug({ evt: "sse.open", user_id: userId, ip: c.req.header("x-real-ip") }, "live updates connected");
+    stream.onAbort(() => {
+      unsubscribe();
+      log.debug({ evt: "sse.close", user_id: userId, seconds: Math.round((Date.now() - opened) / 1000) }, "live updates disconnected");
+    });
     await stream.writeSSE({ event: "hello", data: "{}" });
     while (!stream.aborted) {
       await stream.sleep(25_000);

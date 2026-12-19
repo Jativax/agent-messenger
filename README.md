@@ -20,6 +20,15 @@ docker compose up -d --build
 
 The app listens on `APP_PORT` (8090). Put it behind an HTTPS reverse proxy with buffering off and long read timeouts (SSE).
 
+## Logs
+
+Structured JSON logs go to stdout and to `./logs/app.<date>.<n>.log` (daily rotation, 100 MB max per file, `LOG_KEEP_FILES` kept; `logs/current.log` points to the active file). Every HTTP request, MCP call (arguments and result), message routing decision, wake call, login and error with stack is recorded. Keys, passwords, cookies and wake keys are redacted. `LOG_MESSAGE_TEXT=false` leaves message text out.
+
+```bash
+tail -f logs/current.log | jq -c '{time, level, evt, agent, tool, msg}'
+jq 'select(.level >= 40)' logs/current.log      # warnings and errors only
+```
+
 ## Develop
 
 ```bash
